@@ -1,4 +1,3 @@
-// Adapted from Walker152/navi_minco_bit, commit 8288b7520ecb635bb27f16b0d49e3cf304f37a72.
 #include "minco_controller/mpc_solver.hpp"
 #include "minco_controller/recovery_profile.hpp"
 
@@ -13,6 +12,8 @@
 #include "color_text.hpp"
 #include <qpOASES.hpp>
 
+
+
 namespace minco_controller {
 
 MpcSolver::MpcSolver(const MPCConfig & config)
@@ -20,35 +21,19 @@ MpcSolver::MpcSolver(const MPCConfig & config)
   setConfig(config);
 }
 
+
 void MpcSolver::setConfig(const MPCConfig & config)
 {
-  if (!std::isfinite(config.dt) || config.dt <= 0.0 ||
-    config.horizon < 1 || config.horizon > 100 ||
-    !config.Q.allFinite() || (config.Q.array() < 0.0).any() ||
-    !config.control_delta_weight.allFinite() || (config.control_delta_weight.array() < 0.0).any() ||
-    !config.R.allFinite() || (config.R.array() <= 0.0).any() ||
-    !std::isfinite(config.q_along) || config.q_along < 0.0 ||
-    !std::isfinite(config.q_cross) || config.q_cross < 0.0 ||
-    !std::isfinite(config.eps_regularization) || config.eps_regularization <= 0.0 ||
-    config.max_working_set_recalculations <= 0 ||
-    !std::isfinite(config.obstacle_weight) || config.obstacle_weight < 0.0 ||
-    !std::isfinite(config.obstacle_trust_region) || config.obstacle_trust_region <= 0.0 ||
-    !std::isfinite(config.control_period) || config.control_period <= 0.0 ||
-    !std::isfinite(config.safety_preview_time) || config.safety_preview_time < 0.0 ||
-    config.obstacle_iterations < 1 || config.obstacle_iterations > 10)
-  {throw std::invalid_argument("局部控制的预测步长、权重或求解参数无效");}
-  for (const auto & bounds : {std::pair{config.vx_min, config.vx_max},
-    std::pair{config.vy_min, config.vy_max}, std::pair{config.omega_min, config.omega_max},
-    std::pair{config.ax_min, config.ax_max}, std::pair{config.ay_min, config.ay_max},
-    std::pair{config.alpha_min, config.alpha_max}})
+  if (config.horizon > 100 || config.obstacle_iterations > 10)
   {
-    if (!std::isfinite(bounds.first) || !std::isfinite(bounds.second) ||
-      bounds.first > 0.0 || bounds.second < 0.0 || bounds.first >= bounds.second)
-    {throw std::invalid_argument("局部控制的速度和加速度上下限必须有效，并包含零");}
+    throw std::invalid_argument("params.yaml 中 mpc 参数存在无效值");
   }
+
   config_ = config;
+
   reset();
 }
+
 
 void MpcSolver::reset()
 {
@@ -57,33 +42,54 @@ void MpcSolver::reset()
   last_status_ = 0;
 }
 
-// 执行器发布停车指令后同步控制历史，避免把未发送的候选解当作上一条命令。
+
+// 记录上一次发送的速度指令
 void MpcSolver::setPreviousControl(const Control & command)
 {
-  const Eigen::Vector3d value(command.vx, command.vy, command.omega);
-  if (!value.allFinite()) {throw std::invalid_argument("上一条控制指令含无效数值");}
+  const Eigen::Vector3d value(command.vx, command.vy, command.omega);     // 把线速度角速度打包成一个三维向量
+  
   last_u_global_ = value;
   has_last_u_ = true;
 }
 
-// 日志专用说明，不参与求解分支或安全判断。
+
+// 上一次qp求解报错日志
 std::string MpcSolver::lastStatusMessage() const
 {
-  switch (last_status_) {
-    case 0: return "求解成功";
-    case -1: return "当前状态、参考轨迹或延迟预测数据无效";
-    case -2: return "预测位置无法取得有效地图或障碍距离数据";
-    case -3: return "未找到满足硬避障约束和安全包络的速度";
-    case -4: return "输出指令模型或安全包络配置无效";
-    case qpOASES::RET_MAX_NWSR_REACHED: return "达到求解迭代上限，尚未找到有效速度";
+  switch (last_status_) 
+  {
+    case 0: 
+      return "求解成功";
+
+    case -1: 
+      return "当前状态、参考轨迹或延迟预测数据无效";
+
+    case -2: 
+      return "预测位置无法取得有效地图或障碍距离数据";
+
+    case -3: 
+      return "未找到满足硬避障约束和安全包络的速度";
+
+    case -4: 
+      return "输出指令模型或安全包络配置无效";
+
+    case qpOASES::RET_MAX_NWSR_REACHED: 
+      return "达到求解迭代上限，尚未找到有效速度";
+
     case qpOASES::RET_INIT_FAILED_INFEASIBILITY:
       return "当前约束无法同时满足，找不到兼顾速度限制、避障和安全包络的速度";
-    default: return "求解器返回异常，未生成可执行速度";
+
+    default: 
+      return "求解器返回异常，未生成可执行速度";
   }
 }
 
+
+
 void MpcSolver::buildStepModel(
-  double /*yaw_ref*/, Eigen::Matrix3d & A, Eigen::Matrix<double, 3, 3> & B) const
+  double /*yaw_ref*/, 
+  Eigen::Matrix3d & A, 
+  Eigen::Matrix<double, 3, 3> & B) const
 {
   A.setIdentity();
 
@@ -94,7 +100,10 @@ void MpcSolver::buildStepModel(
   B(2, 2) = config_.dt;
 }
 
-bool MpcSolver::buildCondensedQP(const State & curr,
+
+
+bool MpcSolver::buildCondensedQP(
+  const State & curr,
   const std::vector<ReferencePoint> & ref_traj,
   const std::vector<CostLinearization> & costs,
   Eigen::MatrixXd & H,
@@ -106,9 +115,11 @@ bool MpcSolver::buildCondensedQP(const State & curr,
   Eigen::VectorXd & ubA)
 {
   const int N = config_.horizon;
+  
   if (N <= 0) {
     return false;
   }
+
   if (static_cast<int>(ref_traj.size()) < N) {
     return false;
   }

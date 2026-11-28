@@ -46,11 +46,14 @@ namespace nav_executor
 {
 // 代价地图生产端与客户端共用导航配置
 rclcpp::NodeOptions mapClientOptions(
-  const std::string & filename, const std::string & producer, bool use_sim_time)
+  const std::string & filename, 
+  const std::string & producer, 
+  bool use_sim_time)
 {
   if (filename.empty()) {
     return rclcpp::NodeOptions();
   }
+
   const auto source_name = "/" + producer;
   auto parameters = rclcpp::parameters_from_map(
     rclcpp::parameter_map_from_yaml_file(filename, source_name.c_str()), source_name.c_str());
@@ -227,7 +230,7 @@ public:
     connector_config.pose_timeout = declare_parameter("connector_executor.pose_timeout", 0.5);
     connector_pose_timeout_ = connector_config.pose_timeout;
 
-    // 初始化，后续角度发布交给updateConnector
+    // 初始化，后续角度发布交给 updateConnector
     if (connector_enabled) {
       align_pub_ = this->create_publisher<rm_interfaces::msg::GimbalRegionCmd>("/serial/gimbal_region_cmd", rclcpp::QoS(10).reliable());
 
@@ -803,19 +806,19 @@ private:
     }
     executor_->stop(TaskManager::reasonName(event.reason));
     worker_->invalidate(tasks_.generation());
-    RCLCPP_WARN(get_logger(),
-      "触发路线重规划：原因=%s，目标编号=%lu，旧路径版本=%lu，新路径版本=%lu；"
-      "累计重规划=%lu次，路径偏离=%.3f米，行进进度=%.3f米，持续时间=%.2f秒，连续阻塞检查次数=%u；"
-      "已停车，等待新路径确认后继续",
-      TaskManager::reasonName(event.reason),
-      static_cast<unsigned long>(event.identity.goal_id),
-      static_cast<unsigned long>(event.identity.plan_generation),
-      static_cast<unsigned long>(tasks_.generation()),
-      static_cast<unsigned long>(tasks_.replanCount()),
-      event.path_distance,
-      event.progress,
-      event.duration,
-      event.blocked_checks);
+    // RCLCPP_WARN(get_logger(),
+    //   "触发路线重规划：原因=%s，目标编号=%lu，旧路径版本=%lu，新路径版本=%lu；"
+    //   "累计重规划=%lu次，路径偏离=%.3f米，行进进度=%.3f米，持续时间=%.2f秒，连续阻塞检查次数=%u；"
+    //   "已停车，等待新路径确认后继续",
+    //   TaskManager::reasonName(event.reason),
+    //   static_cast<unsigned long>(event.identity.goal_id),
+    //   static_cast<unsigned long>(event.identity.plan_generation),
+    //   static_cast<unsigned long>(tasks_.generation()),
+    //   static_cast<unsigned long>(tasks_.replanCount()),
+    //   event.path_distance,
+    //   event.progress,
+    //   event.duration,
+    //   event.blocked_checks);
     publishTask();
   }
 
@@ -828,10 +831,12 @@ private:
       monitor_->resetBlocked();
       return;
     }
+
     if (!pose) {
       monitor_->resetBlocked();
       return;
     }
+
     std::optional<ReplanEvent> event;
     try {
       const auto grid = costmap_->view();
@@ -859,50 +864,53 @@ private:
 
 
   void updateConnector(
-    const geometry_msgs::msg::PoseStamped * pose, TaskManager::Clock::time_point now)
+    const geometry_msgs::msg::PoseStamped * pose, 
+    TaskManager::Clock::time_point now)
   {
     if (!connector_) {
       return;
     }
     
-    bool valid = pose != nullptr;
-    
-    if (valid) {
-      const auto stamp = rclcpp::Time(pose->header.stamp, get_clock()->get_clock_type());
-      const double age = (get_clock()->now() - stamp).seconds();
-      valid = stamp.nanoseconds() > 0 && age >= -0.1 && age <= connector_pose_timeout_;
-    }
-    
-    if (valid) {
+    if (pose != nullptr) {
       auto angle = connector_->observePose(*pose, now);
       
       if (angle.has_value()) {
+        double current_time = this->now().seconds();
+
+        // 小于0第一次进入，记录进入时间小于0第一次进入，记录进入时间
+        if(connector_enter_time_ < 0.0) {
+          connector_enter_time_ = current_time;
+        }
+        
         rm_interfaces::msg::GimbalRegionCmd msg;
         
-        msg.chassis_mode = 1;
-        msg.pass_connector_mode = 1;
-        msg.pass_region_angle = angle.value();
+        if (current_time < connector_enter_time_ + 0.5) {
+          msg.chassis_mode = 1;
+          msg.pass_special_region = 1;
+          msg.pass_region_angle = 500.0;
+        } else {
+          msg.chassis_mode = 1;
+          msg.pass_special_region = 1;
+          msg.pass_region_angle = angle.value();
+        }
 
         align_pub_->publish(msg);
 
         RCLCPP_INFO(get_logger(), "通道对齐角度：%.2f°", angle.value());
-      }
-    } else {
+
+      } else {
         rm_interfaces::msg::GimbalRegionCmd msg;
         msg.chassis_mode = 2;
-        msg.pass_connector_mode = 0;
-        msg.pass_region_angle = 0.0f;
+        msg.pass_special_region = 0;
+        msg.pass_region_angle = 0.0;
 
         align_pub_->publish(msg);
-
-        connector_->localizationLost();
-        RCLCPP_WARN_THROTTLE(get_logger(),
-          *get_clock(),
-          5000,
-          "通道位置判断暂不可用或位姿已过期，保持原低头指令和区域状态");
+      }
+  
     }
 
   }
+
 
 
   void publishTask()
@@ -979,7 +987,10 @@ private:
   rclcpp::Publisher<rm_interfaces::msg::GimbalRegionCmd>::SharedPtr align_pub_;
   std::optional<PlanIdentity> connector_plan_identity_;
   bool connector_has_plan_{false};
+
   double connector_pose_timeout_{0.5};
+  double connector_enter_time_ = -1.0;      // 进入 connector 区域的时候的时间点
+
   std::atomic<bool> emergency_stop_requested_{false};
   std::atomic<bool> emergency_latched_{false};
   std::mutex emergency_mutex_;
@@ -1032,7 +1043,7 @@ int main(int argc, char ** argv)
     config.reset();
     
     auto global = std::make_shared<map_server::MapClient>("navigation_map_client", nav_executor::mapClientOptions(params_file, "map_client", use_sim_time));
-    auto local = global;  // 所有消费者共享一个不可变地图接收器，不分别订阅不同时间的地图。
+    auto local = global;  // 所有消费者共享一个不可变地图接收器，不分别订阅不同时间的地图
     auto node = std::make_shared<nav_executor::NavExecutor>(global, local);
     
     node->initializeExecutor(local);
@@ -1053,13 +1064,14 @@ int main(int argc, char ** argv)
     executor.cancel();
     spinning.get();
     executor.remove_node(node);
-    node.reset(); // 先停止规划再销毁订阅端栅格
+    node.reset();           // 先停止规划再销毁订阅端栅格
     executor.remove_node(global);
   
   } catch (const std::exception & exception) {
     RCLCPP_ERROR(rclcpp::get_logger("nav_executor"), "%s", exception.what());
     exit_code = 1;
   }
+
   rclcpp::shutdown();
   return exit_code;
 }

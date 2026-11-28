@@ -10,6 +10,7 @@
 
 namespace nav_executor
 {
+
 struct ConnectorConfig
 {
   double region_half_width{0.8};
@@ -20,15 +21,18 @@ struct ConnectorConfig
   double pose_timeout{0.5};
 };
 
+
 // 由串行回调管理几何与指令切换，旧区域保留至完整车体轮廓离开
 class ConnectorExecutor
 {
 public:
   using Clock = std::chrono::steady_clock;
+
   ConnectorExecutor(
       ConnectorConfig config,
       std::string frame,
       std::vector<geometry_msgs::msg::Point> footprint);
+
   void setPlan(const topology_global_planner::TopologyPlan & plan);
   std::optional<float> observePose(const geometry_msgs::msg::PoseStamped & pose, Clock::time_point now);
   void localizationLost();
@@ -65,4 +69,4 @@ private:
   std::vector<Region> regions_;
   std::optional<Clock::time_point> last_pose_at_;
 };
-} // 命名空间 nav_executor
+} // namespace nav_executor

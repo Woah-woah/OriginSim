@@ -7,6 +7,7 @@
 
 namespace nav_executor
 {
+  
 namespace
 {
 using Point = geometry_msgs::msg::Point;
@@ -24,6 +25,7 @@ bool onSegment(const Point & p, const Point & a, const Point & b)
          p.y <= std::max(a.y, b.y) + EPS;
 }
 
+
 bool edgesIntersect(const Point & a, const Point & b, const Point & c, const Point & d)
 {
   const double ab_c = cross(a, b, c);
@@ -34,6 +36,7 @@ bool edgesIntersect(const Point & a, const Point & b, const Point & c, const Poi
            ((cd_a > EPS && cd_b < -EPS) || (cd_a < -EPS && cd_b > EPS))) ||
          onSegment(a, c, d) || onSegment(b, c, d) || onSegment(c, a, b) || onSegment(d, a, b);
 }
+
 
 bool inside(const Point & p, const std::vector<Point> & polygon)
 {
@@ -51,6 +54,7 @@ bool inside(const Point & p, const std::vector<Point> & polygon)
   return result;
 }
 
+
 Point point(double x, double y)
 {
   Point result;
@@ -61,34 +65,27 @@ Point point(double x, double y)
 } // namespace
 
 
+
 ConnectorExecutor::ConnectorExecutor(
-    ConnectorConfig config, std::string frame, std::vector<Point> footprint)
+    ConnectorConfig config, 
+    std::string frame, 
+    std::vector<Point> footprint)
     : config_(config), frame_(std::move(frame)), footprint_(std::move(footprint))
 {
-  for (double value : {config.region_half_width, config.pose_timeout}) {
-    if (!std::isfinite(value) || value <= 0.0) {
-      throw std::invalid_argument("Connector region width and pose timeout must be positive");
-    }
-  }
-  for (double value :
-    {config.entry_extension, config.exit_extension, config.exit_hysteresis, config.exit_debounce})
-  {
-    if (!std::isfinite(value) || value < 0.0) {
-      throw std::invalid_argument("Connector region margins and debounce must be nonnegative");
-    }
-  }
-  if (frame_.empty() || footprint_.size() < 3) {
-    throw std::invalid_argument("Connector geometry requires frame and polygon footprint");
-  }
+
   double area = 0.0;
+
   for (size_t i = 0; i < footprint_.size(); ++i) {
     const auto & a = footprint_[i];
     const auto & b = footprint_[(i + 1) % footprint_.size()];
+
     if (!std::isfinite(a.x) || !std::isfinite(a.y)) {
       throw std::invalid_argument("Connector footprint contains nonfinite coordinates");
     }
+
     area += a.x * b.y - b.x * a.y;
   }
+
   if (std::abs(area) <= EPS) {
     throw std::invalid_argument("Connector footprint has zero area");
   }
@@ -112,6 +109,7 @@ void ConnectorExecutor::setPlan(const topology_global_planner::TopologyPlan & pl
     {
       throw std::invalid_argument("Invalid down connector geometry: " + segment.connector_id);
     }
+
     Region region{segment.connector_id,
       a.x,
       a.y,
@@ -123,6 +121,7 @@ void ConnectorExecutor::setPlan(const topology_global_planner::TopologyPlan & pl
       true,
       false,
       std::nullopt};
+      
     for (const double padding : {0.0, config_.exit_hysteresis}) {
       const double left = -config_.entry_extension - padding;
       const double right = length + config_.exit_extension + padding;
@@ -156,14 +155,18 @@ void ConnectorExecutor::setPlan(const topology_global_planner::TopologyPlan & pl
 
 
 bool ConnectorExecutor::intersects(
-  const Region & region, const std::vector<Point> & footprint, double padding) const
+  const Region & region, 
+  const std::vector<Point> & footprint, 
+  double padding) const
 {
   const auto & rectangle = padding > 0.0 ? region.exit_polygon : region.polygon;
+  
   const double left = rectangle[0].x;
   const double right = rectangle[1].x;
   const double width = rectangle[2].y;
   std::vector<Point> local;
   local.reserve(footprint.size());
+  
   for (const auto & p : footprint) {
     const double dx = p.x - region.x;
     const double dy = p.y - region.y;
@@ -203,30 +206,37 @@ void ConnectorExecutor::localizationLost()
 
 // 计算baselink要转多少度才能对齐狗洞
 std::optional<float> ConnectorExecutor::observePose(
-  const geometry_msgs::msg::PoseStamped & pose, Clock::time_point now)
+  const geometry_msgs::msg::PoseStamped & pose, 
+  Clock::time_point now)
 {
   const auto & p = pose.pose.position;
   const auto & q = pose.pose.orientation;
   const double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+  
   if (pose.header.frame_id != frame_ || !std::isfinite(p.x) || !std::isfinite(p.y) ||
       !std::isfinite(norm) || std::abs(norm - 1.0) > 0.01)
   {
     localizationLost();
     return std::nullopt;
   }
+  
   if (last_pose_at_ &&
       (now < *last_pose_at_ ||
         std::chrono::duration<double>(now - *last_pose_at_).count() > config_.pose_timeout))
   {
     localizationLost();
   }
+  
   last_pose_at_ = now;
+
   // 将车体实际三维姿态投影到地面
   const double r00 = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
   const double r01 = 2.0 * (q.x * q.y - q.z * q.w);
   const double r10 = 2.0 * (q.x * q.y + q.z * q.w);
   const double r11 = 1.0 - 2.0 * (q.x * q.x + q.z * q.z);
+  
   std::vector<Point> world;
+
   world.reserve(footprint_.size());
   for (const auto & vertex : footprint_) {
     world.push_back(
@@ -236,34 +246,34 @@ std::optional<float> ConnectorExecutor::observePose(
   std::optional<float> result;
 
   for (auto & region : regions_) {
-      if (intersects(region, world, region.occupied ? config_.exit_hysteresis : 0.0))
-      {
-          region.outside_since.reset();
-          region.occupied = true;
-      } 
-      else 
-      {
-        if (!region.outside_since) {
-            region.outside_since = now;
-        }
-
-        if (std::chrono::duration<double>(now - *region.outside_since).count() >= config_.exit_debounce)
-        {
-            region.occupied = false;
-        }
+    if (intersects(region, world, region.occupied ? config_.exit_hysteresis : 0.0))
+    {
+        region.outside_since.reset();
+        region.occupied = true;
+    } 
+    else 
+    {
+      if (!region.outside_since) {
+          region.outside_since = now;
       }
 
-      // 在 Connector 区域内，持续计算对齐角度
-      if (region.current && region.occupied && !result) {
-          const double robot_yaw = std::atan2(r10, r00);
-          const double connector_yaw = std::atan2(region.uy, region.ux);
-
-          constexpr double PI = 3.14159265358979323846;
-
-          const double angle = std::remainder(connector_yaw + PI - robot_yaw, 2.0 * PI);
-
-          result = static_cast<float>(angle * 180.0 / PI);
+      if (std::chrono::duration<double>(now - *region.outside_since).count() >= config_.exit_debounce)
+      {
+          region.occupied = false;
       }
+    }
+
+    // 在 Connector 区域内，持续计算对齐角度
+    if (region.current && region.occupied && !result) {
+        const double robot_yaw = std::atan2(r10, r00);
+        const double connector_yaw = std::atan2(region.uy, region.ux);
+
+        constexpr double PI = 3.14159265358979323846;
+
+        const double angle = std::remainder(connector_yaw + PI - robot_yaw, 2.0 * PI);
+
+        result = static_cast<float>(angle * 180.0 / PI);
+    }
   }
 
   regions_.erase(

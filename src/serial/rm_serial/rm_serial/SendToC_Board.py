@@ -110,7 +110,7 @@ class SNode(Node):
         self.in_region = False              # 判断是否为刚进入特殊路段
         #-----------------------模式相关数据---------------------------#
         self.chassis_mode  = 2              # 底盘模式(1跟头 2陀螺)
-        self.pass_connector_mode = 0        # 是否正在gimbal_region_callback过狗洞
+        self.pass_special_region = 0        # 是否正在gimbal_region_callback过狗洞
         self.pitch = 0                      # pitch为打人模式还是前哨模式
         #-----------------------自瞄相关数据---------------------------#
         self.yaw_aim = 0.0                  # 自瞄yaw角
@@ -135,11 +135,14 @@ class SNode(Node):
 
     def chassis_mode_callback(self,msg:GimbalRegionCmd):
         self.chassis_mode = msg.chassis_mode
-        self.pass_connector_mode = msg.pass_connector_mode    # 是否正在过狗洞
+        self.pass_special_region = msg.pass_special_region    # 是否正在过狗洞
         self.yaw_angle_follow_head = msg.pass_region_angle
 
-        if self.pass_connector_mode == 1:
-            self.exp_gimbal_angle = msg.pass_region_angle + self.yaw_C_board
+        if self.pass_special_region == 1:
+            if self.yaw_angle_follow_head == 500.0:
+                self.exp_gimbal_angle = self.yaw_C_board
+            else:
+                self.exp_gimbal_angle = msg.pass_region_angle + self.yaw_C_board
         else:
             self.exp_gimbal_angle = 0.0;
         # print(self.exp_gimbal_angle)
@@ -177,7 +180,7 @@ class SNode(Node):
         field_values = [
             
             (self.chassis_mode,'B'),
-            (self.pass_bumpy_mode,'B'),
+            (self.pass_special_region,'B'),
             (self.pitch, 'B'),
 
             (self.yaw_aim, 'f'),
