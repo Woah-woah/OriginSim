@@ -150,7 +150,7 @@ public:
           declare_parameter("route_monitor.replan_cooldown", 2.0),
           declare_parameter("max_planning_failures", 3))
   {
-    declare_parameter("log_enbaled", true);
+    declare_parameter("log_enabled", true);
     planning_timeout_ = declare_parameter("planning_timeout", 5.0);
     const double tick_frequency = declare_parameter("tick_frequency", 20.0);
     if (!std::isfinite(planning_timeout_) || planning_timeout_ <= 0.0 ||
@@ -871,44 +871,53 @@ private:
       return;
     }
     
-    if (pose != nullptr) {
-      auto angle = connector_->observePose(*pose, now);
-      
-      if (angle.has_value()) {
-        double current_time = this->now().seconds();
-
-        // 小于0第一次进入，记录进入时间小于0第一次进入，记录进入时间
-        if(connector_enter_time_ < 0.0) {
-          connector_enter_time_ = current_time;
-        }
-        
-        rm_interfaces::msg::GimbalRegionCmd msg;
-        
-        if (current_time < connector_enter_time_ + 0.5) {
-          msg.chassis_mode = 1;
-          msg.pass_special_region = 1;
-          msg.pass_region_angle = 500.0;
-        } else {
-          msg.chassis_mode = 1;
-          msg.pass_special_region = 1;
-          msg.pass_region_angle = angle.value();
-        }
-
-        align_pub_->publish(msg);
-
-        RCLCPP_INFO(get_logger(), "通道对齐角度：%.2f°", angle.value());
-
-      } else {
-        rm_interfaces::msg::GimbalRegionCmd msg;
-        msg.chassis_mode = 2;
-        msg.pass_special_region = 0;
-        msg.pass_region_angle = 0.0;
-
-        align_pub_->publish(msg);
-      }
-  
+    if (pose == nullptr) {
+      connector_->localizationLost();
+      return;
     }
 
+    float angle = 0.0;
+    int state = connector_->observePose(*pose, now, angle);
+
+    if (state == -1) {
+      return;
+    }
+    
+    if (state == 1) {
+      double current_time = this->now().seconds();
+
+      // 小于0第一次进入，记录进入时间小于0第一次进入，记录进入时间
+      if(connector_enter_time_ < 0.0) {
+        connector_enter_time_ = current_time;
+      }
+      
+      rm_interfaces::msg::GimbalRegionCmd msg;
+      
+      if (current_time < connector_enter_time_ + 0.5) {
+        msg.chassis_mode = 1;
+        msg.pass_special_region = 1;
+        msg.pass_region_angle = 500.0;
+      } else {
+        msg.chassis_mode = 1;
+        msg.pass_special_region = 1;
+        msg.pass_region_angle = angle;
+      }
+
+      align_pub_->publish(msg);
+
+      // RCLCPP_INFO(get_logger(), "通道对齐角度：%.2f°", angle.value());
+
+    } else {
+      connector_enter_time_ = -1.0;
+      
+      rm_interfaces::msg::GimbalRegionCmd msg;
+      msg.chassis_mode = 2;
+      msg.pass_special_region = 0;
+      msg.pass_region_angle = 0.0;
+
+      align_pub_->publish(msg);
+    }
+  
   }
 
 
@@ -951,10 +960,12 @@ private:
     path.header.frame_id = global_frame_;
     path.header.stamp = now();
     path_pub_->publish(path); // 发布空路径以撤销旧的持久路径
+
     if (path.poses.empty()) {
       original_path_pub_->publish(path);
       smoothed_path_pub_->publish(path);
     }
+
     std_msgs::msg::String segment_status;
     if (const auto * segment = tasks_.currentSegment()) {
       segment_status.data =
@@ -968,7 +979,8 @@ private:
     std_msgs::msg::UInt64 number;
     number.data = tasks_.identity().goal_id;
     goal_id_pub_->publish(number);
-    if (get_parameter("log_enbaled").as_bool()) {
+
+    if (get_parameter("log_enabled").as_bool()) {
       RCLCPP_INFO(get_logger(),
         "任务状态=%s，目标编号=%lu，路径版本=%lu，路线重规划次数=%lu，原因=%s，错误详情=%s",
         TaskManager::stateName(tasks_.state()),
@@ -1023,6 +1035,7 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr replan_srv_;
   rclcpp::TimerBase::SharedPtr tick_;
 };
+
 } // namespace nav_executor
 
 

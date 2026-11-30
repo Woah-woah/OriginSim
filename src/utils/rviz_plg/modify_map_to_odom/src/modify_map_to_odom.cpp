@@ -1,137 +1,87 @@
 #include "modify_map_to_odom/modify_map_to_odom.hpp"
 
-#include <tf2/impl/utils.h>
-#include <tf2_eigen/tf2_eigen.hpp>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <stdexcept>
 
 #include <geometry_msgs/msg/transform_stamped.hpp>
-
-#include <termios.h>
-#include <fcntl.h>
+#include <rclcpp_components/register_node_macro.hpp>
+#include <tf2/LinearMath/Quaternion.h>
 
 namespace modify_map_to_odom
 {
-    ModifyMapToOdom::ModifyMapToOdom(const rclcpp::NodeOptions &options)
-        : Node("modify_map_to_odom", options)
-    {
-        this->set_parameter(rclcpp::Parameter("use_sim_time", true));
+ModifyMapToOdom::ModifyMapToOdom(const rclcpp::NodeOptions & options)
+: Node("modify_map_to_odom", options)
+{
+  parent_frame_ = declare_parameter<std::string>("parent_frame", "map");
+  target_frame_ = declare_parameter<std::string>("target_frame", "odom");
+  x_ = declare_parameter<double>("X", 0.0);
+  y_ = declare_parameter<double>("Y", 0.0);
+  yaw_ = declare_parameter<double>("Rotation", 0.0);
 
-        double direction[3] = {0.0, 0.0, 0.0};
-        this->declare_parameter<std::string>("parent_frame", "map");
-        this->declare_parameter<std::string>("target_frame", "odom");
-        this->declare_parameter<double>("X", 0.0);
-        this->declare_parameter<double>("Y", 0.0);
-        this->declare_parameter<double>("Rotation", 0.0);
-        this->get_parameter<std::string>("parent_frame", parent_frame);
-        this->get_parameter<std::string>("target_frame", target_frame);
-        this->get_parameter<double>("X", direction[0]);
-        this->get_parameter<double>("Y", direction[1]);
-        this->get_parameter<double>("Rotation", direction[2]);
+  if (parent_frame_.empty() || target_frame_.empty() || parent_frame_ == target_frame_) {
+    throw std::invalid_argument("parent_frame and target_frame must be nonempty and distinct");
+  }
+  if (!std::isfinite(x_) || !std::isfinite(y_) || !std::isfinite(yaw_)) {
+    throw std::invalid_argument("X, Y and Rotation must be finite");
+  }
 
-        std::cout << direction[0] << " " << direction[1] << " " << direction[2] << std::endl;
-        // 创建共享内存
-        XYR_memory_list.setKey("direction");
+  broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(this);
 
-        if (!XYR_memory_list.attach())
-        {
-            // 内存不存在，尝试创建
-            if (!XYR_memory_list.create(sizeof(double) * 3))
-            {
-                // create 失败，说明可能存在旧的残留内存，尝试 detach 再 create
-                if (XYR_memory_list.error() == QSharedMemory::AlreadyExists)
-                {
-                    XYR_memory_list.detach();
-                    if (!XYR_memory_list.create(sizeof(double) * 3))
-                    {
-                        RCLCPP_ERROR(this->get_logger(), "Failed to create shared memory: %s", XYR_memory_list.errorString().toStdString().c_str());
-                    }
-                }
-            }
+  // 增量只作用于当前会话；使用易失话题，重启后不会重放旧操作。
+  // 订阅与定时器共用默认互斥回调组，保证位姿更新和发布不会并发。
+  shift_subscription_ = create_subscription<geometry_msgs::msg::Vector3>(
+    "map_to_odom_shift", rclcpp::QoS(10).reliable().durability_volatile(),
+    [this](const geometry_msgs::msg::Vector3 & shift) {applyShift(shift);});
+  publish_timer_ = create_wall_timer(
+    std::chrono::milliseconds(10), std::bind(&ModifyMapToOdom::publishTransform, this));
 
-            // 初始化内容
-            if (XYR_memory_list.isAttached())
-            {
-                XYR_memory_list.lock();
-                memcpy(XYR_memory_list.data(), direction, sizeof(double) * 3);
-                directionArray = static_cast<double *>(XYR_memory_list.data());
-                XYR_memory_list.unlock();
-            }
-        }
-        else
-        {
-            std::cout << "Attached to existing shared memory." << std::endl;
-            XYR_memory_list.lock();
-            memcpy(XYR_memory_list.data(), direction, sizeof(double) * 3);
-            directionArray = static_cast<double *>(XYR_memory_list.data());
-            XYR_memory_list.unlock();
-        }
-
-        broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(this);
-
-        map_to_odom = Eigen::Isometry3d();
-        x = 0.88;
-        y = -0.816;
-        map_to_odom.translation() = Eigen::Vector3d(
-            x, y, 0);
-
-        tf2::Quaternion q;
-        yaw = 0.0;
-        pitch = 0.0;
-        roll = 0.0;
-        q.setRPY(roll, pitch, yaw);
-        map_to_odom.linear() = Eigen::Quaterniond(
-                                   q.w(), q.x(), q.y(), q.z())
-                                   .toRotationMatrix();
-        map_to_odom_publish_timer = this->create_wall_timer(
-            std::chrono::milliseconds(10), std::bind(&ModifyMapToOdom::map_to_odom_publish_callback, this));
-        listen_keyboard_timer = this->create_wall_timer(
-            std::chrono::milliseconds(100), std::bind(&ModifyMapToOdom::listen_keyboard, this));
-    }
-
-    ModifyMapToOdom::~ModifyMapToOdom()
-    {
-        if (XYR_memory_list.isAttached())
-        {
-            XYR_memory_list.detach();
-        }
-    }
-
-    void ModifyMapToOdom::map_to_odom_publish_callback()
-    {
-        map_to_odom_lock.lock();
-        map_to_odom.translation() = Eigen::Vector3d(
-            directionArray[0], directionArray[1], 0);
-        tf2::Quaternion q;
-        q.setRPY(roll, pitch, directionArray[2]);
-        map_to_odom.linear() = Eigen::Quaterniond(
-                                   q.w(), q.x(), q.y(), q.z())
-                                   .toRotationMatrix();
-        geometry_msgs::msg::TransformStamped tf_map_to_odom = tf2::eigenToTransform(map_to_odom);
-        map_to_odom_lock.unlock();
-        tf_map_to_odom.header.stamp = this->now();
-        tf_map_to_odom.header.frame_id = parent_frame;
-        tf_map_to_odom.child_frame_id = target_frame;
-        broadcaster->sendTransform(tf_map_to_odom);
-    }
-
-    void ModifyMapToOdom::listen_keyboard()
-    {
-
-        if (XYR_memory_list.isAttached())
-        {
-
-            map_to_odom_lock.lock();
-            XYR_memory_list.lock();
-            directionArray = static_cast<double *>(XYR_memory_list.data());
-            XYR_memory_list.unlock();
-            map_to_odom_lock.unlock();
-        }
-        else
-        {
-            std::cerr << "Failed to attach shared memory: " << XYR_memory_list.errorString().toStdString() << std::endl;
-        }
-    }
-
+  RCLCPP_INFO(
+    get_logger(), "Publishing %s -> %s; manual shifts on %s (dx, dy in m, dyaw in rad)",
+    parent_frame_.c_str(), target_frame_.c_str(), shift_subscription_->get_topic_name());
 }
 
-#include <rclcpp_components/register_node_macro.hpp>
+void ModifyMapToOdom::applyShift(const geometry_msgs::msg::Vector3 & shift)
+{
+  const double next_x = x_ + shift.x;
+  const double next_y = y_ + shift.y;
+  const double next_yaw = yaw_ + shift.z;
+
+  if (!std::isfinite(next_x) || !std::isfinite(next_y) || !std::isfinite(next_yaw)) {
+    RCLCPP_WARN(get_logger(), "Ignoring non-finite map_to_odom_shift or overflowing result");
+    return;
+  }
+
+  // X/Y 沿父坐标系平移，z 分量表示平面偏航角增量。
+  x_ = next_x;
+  y_ = next_y;
+  yaw_ = std::atan2(std::sin(next_yaw), std::cos(next_yaw));
+}
+
+void ModifyMapToOdom::publishTransform()
+{
+  const auto stamp = now();
+  // 仿真尚未收到 /clock 时不发布零时间戳 TF。
+  if (stamp.nanoseconds() == 0) {
+    return;
+  }
+
+  geometry_msgs::msg::TransformStamped transform;
+  transform.header.stamp = stamp;
+  transform.header.frame_id = parent_frame_;
+  transform.child_frame_id = target_frame_;
+  transform.transform.translation.x = x_;
+  transform.transform.translation.y = y_;
+
+  tf2::Quaternion rotation;
+  rotation.setRPY(0.0, 0.0, yaw_);
+  transform.transform.rotation.x = rotation.x();
+  transform.transform.rotation.y = rotation.y();
+  transform.transform.rotation.z = rotation.z();
+  transform.transform.rotation.w = rotation.w();
+  broadcaster_->sendTransform(transform);
+}
+}  // namespace modify_map_to_odom
+
 RCLCPP_COMPONENTS_REGISTER_NODE(modify_map_to_odom::ModifyMapToOdom)

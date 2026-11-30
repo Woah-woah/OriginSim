@@ -1,15 +1,16 @@
 #ifndef TF_SHIFT_PANEL_HPP
 #define TF_SHIFT_PANEL_HPP
-#include <QSharedMemory>
+
 #include <QWidget>
-#include <QPainter>
 #include <QPainterPath>
-#include <QMouseEvent>
-#include <QVBoxLayout>
-#include <rviz_common/panel.hpp>
-#include <geometry_msgs/msg/twist.hpp>
+
+#include <geometry_msgs/msg/vector3.hpp>
 #include <rclcpp/rclcpp.hpp>
-#include <QApplication>
+#include <rviz_common/panel.hpp>
+
+class QLabel;
+class QTimer;
+
 namespace tf_shift_panel
 {
 
@@ -18,9 +19,9 @@ namespace tf_shift_panel
         Q_OBJECT
     public:
         explicit DirectionalControlWidget(QWidget *parent = nullptr);
-        virtual ~DirectionalControlWidget();
+
     signals:
-        void directionChanged();
+        void shiftRequested(double dx, double dy, double dyaw);
 
     protected:
         void paintEvent(QPaintEvent *event) override;
@@ -50,10 +51,7 @@ namespace tf_shift_panel
         QPainterPath ccwPath_;
         QPainterPath cwPath_;
 
-        double directionArray[3] = {0.88, -0.816, 0.0}; // x y rot
-        int QSharedMemoryLen = 3;
-        QSharedMemory XYR_memory_list;
-        void createTwist(int switchXYR, double delta);
+        void requestShift(int axis, double delta);
 
         bool isPointInCircle(const QPoint &point, const QRect &rect);
         bool isPointInPath(const QPoint &point, const QPainterPath &path);
@@ -66,12 +64,16 @@ namespace tf_shift_panel
         Q_OBJECT
     public:
         explicit Rviz2Panel(QWidget *parent = nullptr);
-        virtual ~Rviz2Panel();
         void onInitialize() override;
 
     private:
+        void publishShift(double dx, double dy, double dyaw);
+        void updateConnectionState();
+
         DirectionalControlWidget *controlWidget_;
-        rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmdVelPub_;
+        QLabel *statusLabel_;
+        QTimer *connectionTimer_;
+        rclcpp::Publisher<geometry_msgs::msg::Vector3>::SharedPtr shiftPublisher_;
     };
 
 } // namespace tf_shift_panel

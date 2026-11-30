@@ -195,6 +195,7 @@ bool ConnectorExecutor::intersects(
   return false;
 }
 
+
 void ConnectorExecutor::localizationLost()
 {
   last_pose_at_.reset();
@@ -205,21 +206,24 @@ void ConnectorExecutor::localizationLost()
 
 
 // 计算baselink要转多少度才能对齐狗洞
-std::optional<float> ConnectorExecutor::observePose(
+int ConnectorExecutor::observePose(
   const geometry_msgs::msg::PoseStamped & pose, 
-  Clock::time_point now)
+  Clock::time_point now,
+  float & angle)
 {
   const auto & p = pose.pose.position;
   const auto & q = pose.pose.orientation;
   const double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
   
+  // 位姿无效
   if (pose.header.frame_id != frame_ || !std::isfinite(p.x) || !std::isfinite(p.y) ||
       !std::isfinite(norm) || std::abs(norm - 1.0) > 0.01)
   {
     localizationLost();
-    return std::nullopt;
+    return -1;
   }
   
+
   if (last_pose_at_ &&
       (now < *last_pose_at_ ||
         std::chrono::duration<double>(now - *last_pose_at_).count() > config_.pose_timeout))
@@ -243,46 +247,56 @@ std::optional<float> ConnectorExecutor::observePose(
       point(p.x + r00 * vertex.x + r01 * vertex.y, p.y + r10 * vertex.x + r11 * vertex.y));
   }
 
-  std::optional<float> result;
+  int state = 0;
 
-  for (auto & region : regions_) {
-    if (intersects(region, world, region.occupied ? config_.exit_hysteresis : 0.0))
-    {
-        region.outside_since.reset();
-        region.occupied = true;
-    } 
-    else 
-    {
+  for (size_t i = 0; i < regions_.size();) {
+    auto & region = regions_[i];
+
+    if (!region.current && !region.occupied) {        // 旧规划里的区域，如果车也不在里面，就删除, 避免取消规划后，又误触发原来尚未进入的通道
+      regions_.erase(regions_.begin() + i);
+      continue;
+    }
+
+
+    double padding = 0.0;
+
+    if (region.occupied) {
+      padding = config_.exit_hysteresis;  // 已经进入的区域，退出边界稍微放宽，避免边缘抖动
+    }
+
+    // 判断整个车体轮廓是否还与通道区域相交
+    if (intersects(region, world, padding)) {
+      region.occupied = true;
+      region.outside_since.reset();
+    } else {
+      // 第一次发现车体已经在区域外，开始计时
       if (!region.outside_since) {
-          region.outside_since = now;
+        region.outside_since = now;
       }
 
-      if (std::chrono::duration<double>(now - *region.outside_since).count() >= config_.exit_debounce)
-      {
-          region.occupied = false;
+      double outside_time = std::chrono::duration<double>(now - *region.outside_since).count();
+
+
+      if (outside_time >= config_.exit_debounce) {
+        region.occupied = false;
       }
     }
 
-    // 在 Connector 区域内，持续计算对齐角度
-    if (region.current && region.occupied && !result) {
-        const double robot_yaw = std::atan2(r10, r00);
-        const double connector_yaw = std::atan2(region.uy, region.ux);
+    // 只要仍然占用通道，就继续对齐
+    if (region.occupied && state == 0) {
+      constexpr double PI = 3.14159265358979323846;
 
-        constexpr double PI = 3.14159265358979323846;
+      const double robot_yaw = std::atan2(r10, r00);
+      const double connector_yaw = std::atan2(region.uy, region.ux);
+      const double yaw_error = std::remainder(connector_yaw + PI - robot_yaw, 2.0 * PI);   // 归一化到-pi到pi
 
-        const double angle = std::remainder(connector_yaw + PI - robot_yaw, 2.0 * PI);
-
-        result = static_cast<float>(angle * 180.0 / PI);
+      angle = static_cast<float>(yaw_error * 180.0 / PI);
+      state = 1;
     }
+
+    ++i;           // i 放在循环内部增加，因为删除元素后，下一个元素会移到当前位置
   }
 
-  regions_.erase(
-      std::remove_if(regions_.begin(), regions_.end(), [&](const Region & r) {
-              return !r.current && !r.occupied && r.outside_since &&
-                    std::chrono::duration<double>(now - *r.outside_since).count() >= config_.exit_debounce;}),
-      regions_.end()
-  );
-
-  return result;
+  return state;
 }
 } // namespace nav_executor

@@ -46,4 +46,4 @@ private:
   std::optional<PlanningResult> result_;
   std::thread worker_;
 };
-} // 命名空间 nav_executor
+} // namespace nav_executor

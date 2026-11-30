@@ -1,43 +1,34 @@
 #ifndef MODIFY_MAP_TO_ODOM__MODIFY_MAP_TO_ODOM_HPP
 #define MODIFY_MAP_TO_ODOM__MODIFY_MAP_TO_ODOM_HPP
 
-#include <rclcpp/rclcpp.hpp>
-#include <QSharedMemory>
-#include <tf2_ros/transform_broadcaster.h>
+#include <memory>
+#include <string>
 
-#include <eigen3/Eigen/Dense>
+#include <geometry_msgs/msg/vector3.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <tf2_ros/transform_broadcaster.h>
 
 namespace modify_map_to_odom
 {
-    class ModifyMapToOdom : public rclcpp::Node
-    {
-    public:
-        explicit ModifyMapToOdom(const rclcpp::NodeOptions &options);
-        ~ModifyMapToOdom();
+class ModifyMapToOdom : public rclcpp::Node
+{
+public:
+  explicit ModifyMapToOdom(const rclcpp::NodeOptions & options);
 
-    private:
-        double yaw;
-        double pitch;
-        double roll;
-        double x;
-        double y;
+private:
+  void applyShift(const geometry_msgs::msg::Vector3 & shift);
+  void publishTransform();
 
-        std::shared_ptr<tf2_ros::TransformBroadcaster> broadcaster;
-        std::string parent_frame;
-        std::string target_frame;
+  std::string parent_frame_;
+  std::string target_frame_;
+  double x_;
+  double y_;
+  double yaw_;
 
-        Eigen::Isometry3d map_to_odom;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> broadcaster_;
+  rclcpp::Subscription<geometry_msgs::msg::Vector3>::SharedPtr shift_subscription_;
+  rclcpp::TimerBase::SharedPtr publish_timer_;
+};
+}  // namespace modify_map_to_odom
 
-        rclcpp::TimerBase::SharedPtr map_to_odom_publish_timer;
-        rclcpp::TimerBase::SharedPtr listen_keyboard_timer;
-        std::mutex map_to_odom_lock;
-        QSharedMemory XYR_memory_list;
-
-        double *directionArray = nullptr;
-        // double *direction;
-        void map_to_odom_publish_callback();
-        void listen_keyboard();
-    };
-} // namespace ModifyMapToOdom
-
-#endif
+#endif  // MODIFY_MAP_TO_ODOM__MODIFY_MAP_TO_ODOM_HPP

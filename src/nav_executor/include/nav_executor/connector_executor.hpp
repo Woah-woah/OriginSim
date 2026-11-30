@@ -34,7 +34,10 @@ public:
       std::vector<geometry_msgs::msg::Point> footprint);
 
   void setPlan(const topology_global_planner::TopologyPlan & plan);
-  std::optional<float> observePose(const geometry_msgs::msg::PoseStamped & pose, Clock::time_point now);
+  int observePose(
+    const geometry_msgs::msg::PoseStamped & pose, 
+    Clock::time_point now,
+    float & angle);
   void localizationLost();
 
   size_t regionCount() const

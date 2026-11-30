@@ -15,4 +15,4 @@ std::optional<double> findPathObstacle(const nav_msgs::msg::Path & path,
   double end = std::numeric_limits<double>::infinity());
 bool pathIsClear(
   const nav_msgs::msg::Path & path, const map_server::MapView & grid, double radius);
-} // 命名空间 nav_executor
+} // namespace nav_executor

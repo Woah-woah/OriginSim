@@ -205,4 +205,5 @@ private:
   std::optional<topology_global_planner::Segment> active_connector_;
   std::string error_;
 };
-} // 命名空间 nav_executor
+
+} // namespace nav_executor

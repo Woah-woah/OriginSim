@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# 使用独立代价地图快照客户端启动执行器
 
 import os
 

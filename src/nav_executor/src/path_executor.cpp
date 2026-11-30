@@ -78,7 +78,7 @@ bool finitePose(const geometry_msgs::msg::Pose & pose)
          std::abs(norm - 1.0) < 0.01;
 }
 
-} // 匿名命名空间
+} // namespace
 
 class PathExecutor::Impl
 {

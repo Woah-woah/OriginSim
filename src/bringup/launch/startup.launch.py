@@ -1,16 +1,13 @@
-
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch_ros.actions import ComposableNodeContainer
-from launch_ros.actions import Node
+from launch_ros.actions import ComposableNodeContainer, Node
 
 
 def generate_launch_description():
-
     bringup_dir = get_package_share_directory('bringup')
     params_file = os.path.join(bringup_dir, 'params', 'params.yaml')
 
@@ -48,7 +45,11 @@ def generate_launch_description():
 
     modify = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
-            get_package_share_directory('modify_map_to_odom'), 'launch', 'modify.launch.py'))
+            get_package_share_directory('modify_map_to_odom'), 'launch', 'modify.launch.py')
+        ),
+        launch_arguments={
+            'use_sim_time': 'true'
+        }.items(),
     )
 
     load_map_server = IncludeLaunchDescription(

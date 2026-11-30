@@ -65,7 +65,7 @@ map_client:
 nav_executor:
   ros__parameters:
     use_sim_time: true
-    log_enbaled: false                # 是否输出终端 Task state 日志
+    log_enabled: false                # 是否输出终端 Task state 日志
     tick_frequency: 20.0              # TaskManager 检查规划结果、任务状态和路径阻塞的频率
     goal_tolerance: 0.05              # m，重复目标去重的距离阈值；不是控制器到点判据
     retry_delay: 1.0                  # s，规划失败后的重试等待时间
@@ -85,10 +85,10 @@ nav_executor:
       deviation_distance: 0.5     # m，机器人偏离路径超过此距离开始计时
       deviation_duration: 1.0     # s，持续偏离超过此时间触发重规划
       stall_duration: 3.0         # s，有移动指令但路径进度不足的持续时间阈值
-      minimum_command_speed: 0.1  # m/s，超过此指令速度才开始判断是否卡住
-      minimum_progress: 0.1       # m，卡住判断中要求取得的最小路径进度
+      minimum_command_speed: 0.1  # m/s, 上位机发的速度大于这个值，但在 stall_duration 内路径进度没有超过 minimum_progress
+      minimum_progress: 0.1       # m
       maximum_sample_gap: 0.25    # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
-      replan_cooldown: 2.0        # s，两次路线重规划之间的最短间隔
+      replan_cooldown: 1.0        # s，两次路线重规划之间的最短间隔
       path_blocked:
         enabled: true
         lookahead_distance: 5.0  # m，从当前路径投影位置向前检查阻塞的弧长

@@ -69,6 +69,7 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
     resetBlocked();
     return std::nullopt;
   }
+
   if (!blocked_identity_ || *blocked_identity_ != identity ||
       (blocked_sample_ &&
         (now < *blocked_sample_ || std::chrono::duration<double>(now - *blocked_sample_).count() >
@@ -77,6 +78,7 @@ std::optional<ReplanEvent> RouteMonitor::observeBlocked(const nav_msgs::msg::Pat
     resetBlocked();
     blocked_identity_ = identity;
   }
+
   if (blocked_map_stamp_ && map_stamp <= *blocked_map_stamp_) {
     if (map_stamp < *blocked_map_stamp_) {
       resetBlocked();
@@ -196,12 +198,15 @@ std::optional<ReplanEvent> RouteMonitor::observe(const nav_msgs::msg::Path & pat
   double progress = 0.0;
   double arc_length = 0.0;
   auto previous = path.poses.front().pose.position;
+
   for (const auto & waypoint : path.poses) {
     const auto & point = waypoint.pose.position;
+
     if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
       reset();
       return std::nullopt;
     }
+
     const double dx = point.x - previous.x;
     const double dy = point.y - previous.y;
     const double length = std::hypot(dx, dy);
@@ -211,8 +216,10 @@ std::optional<ReplanEvent> RouteMonitor::observe(const nav_msgs::msg::Path & pat
                         0.0,
                         1.0)
                     : 0.0;
+
     const double candidate =
       std::hypot(position.x - previous.x - fraction * dx, position.y - previous.y - fraction * dy);
+
     if (candidate < distance) {
       distance = candidate;
       progress = arc_length + fraction * length;
@@ -220,6 +227,7 @@ std::optional<ReplanEvent> RouteMonitor::observe(const nav_msgs::msg::Path & pat
     arc_length += length;
     previous = point;
   }
+
   if (distance > config_.deviation_distance) {
     if (!deviation_since_) {
       deviation_since_ = now;
@@ -248,4 +256,5 @@ std::optional<ReplanEvent> RouteMonitor::observe(const nav_msgs::msg::Path & pat
   }
   return std::nullopt;
 }
-} // 命名空间 nav_executor
+
+} // namespace nav_executor

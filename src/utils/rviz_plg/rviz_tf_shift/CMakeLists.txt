@@ -7,10 +7,11 @@ endif()
 
 # 查找依赖
 find_package(ament_cmake REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(rclcpp REQUIRED)
 find_package(rviz_common REQUIRED)
-find_package(Qt5 COMPONENTS Widgets Quick Qml QuickWidgets REQUIRED)
-find_package(ament_index_cpp REQUIRED)
-
+find_package(Qt5 COMPONENTS Widgets REQUIRED)
 
 # MOC 文件（用于 QObject 继承类）
 qt5_wrap_cpp(MOC_FILES
@@ -22,28 +23,26 @@ set(SRC_FILES
   src/tf_shift_panel.cpp
 )
 
-# 头文件包含路径
-include_directories(
-  ${PROJECT_SOURCE_DIR}/include
-)
-
 # 构建共享库（rviz 插件要求）
 add_library(${PROJECT_NAME} SHARED
   ${SRC_FILES}
   ${MOC_FILES}
 )
 
+target_include_directories(${PROJECT_NAME} PRIVATE
+  ${PROJECT_SOURCE_DIR}/include
+)
+
 # 链接 Qt 和 ROS 所需库
 target_link_libraries(${PROJECT_NAME}
   Qt5::Widgets
-  Qt5::Quick
-  Qt5::Qml
-  Qt5::QuickWidgets
 )
 
 ament_target_dependencies(${PROJECT_NAME}
+  geometry_msgs
+  pluginlib
+  rclcpp
   rviz_common
-  ament_index_cpp
 )
 
 # 安装插件库
