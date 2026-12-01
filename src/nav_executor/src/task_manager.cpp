@@ -24,15 +24,18 @@ TaskManager::TaskManager(double goal_tolerance, double retry_delay,
     std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(replan_cooldown));
 }
 
+
 bool TaskManager::setGoal(const geometry_msgs::msg::PoseStamped & goal)
 {
-  if (goal_ && goal_->header.frame_id == goal.header.frame_id &&
+  if (state_ != TaskState::TERMINAL_FAILED &&
+      goal_ && goal_->header.frame_id == goal.header.frame_id &&
       std::hypot(goal_->pose.position.x - goal.pose.position.x,
         goal_->pose.position.y - goal.pose.position.y) <= goal_tolerance_ &&
       goal_->pose.orientation == goal.pose.orientation)
   {
     return false;
   }
+
   recovery_attempts_ = 0;
   planning_failures_ = 0;
   recovery_route_ = nav_msgs::msg::Path{};
@@ -41,8 +44,10 @@ bool TaskManager::setGoal(const geometry_msgs::msg::PoseStamped & goal)
   next_route_plan_at_ = Clock::time_point{};
   replan_count_ = 0;
   last_replan_reason_ = ReplanReason::NONE;
+
   return replan();
 }
+
 
 bool TaskManager::replan()
 {
@@ -76,28 +81,88 @@ void TaskManager::cancel()
   route_replan_pending_ = false;
 }
 
-std::optional<PlanningRequest> TaskManager::nextRequest(bool map_ready, Clock::time_point now)
+
+std::optional<PlanningRequest> TaskManager::nextRequest(
+  bool map_ready,
+  Clock::time_point now,
+  const geometry_msgs::msg::PoseStamped & pose,
+  double entry_clearance)
 {
-  if (!goal_ || state_ == TaskState::PLANNING || state_ == TaskState::PATH_READY ||
-      state_ == TaskState::SUCCEEDED || state_ == TaskState::RECOVERING ||
+  if (!goal_ ||
+      state_ == TaskState::PLANNING ||
+      state_ == TaskState::PATH_READY ||
+      state_ == TaskState::SUCCEEDED ||
+      state_ == TaskState::RECOVERING ||
       state_ == TaskState::RECOVERY_PENDING ||
-      state_ == TaskState::TERMINAL_FAILED || now < retry_at_)
+      state_ == TaskState::TERMINAL_FAILED ||
+      now < retry_at_)
   {
     return std::nullopt;
   }
+
   if (!map_ready) {
     state_ = TaskState::WAITING_FOR_MAP;
     return std::nullopt;
   }
+
+  // 准备开始新规划时，检查旧通道锁是否仍适用于当前位置
+  if (active_connector_) {
+    const auto & active = *active_connector_;
+    const auto & p = pose.pose.position;
+    const auto & q = pose.pose.orientation;
+    const auto & a = active.wait_pose.pose.position;
+    const auto & b = active.exit_pose.pose.position;
+
+    const double length = std::hypot(b.x - a.x, b.y - a.y);
+    const double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+
+    // 只有位姿和通道数据有效，才根据位置决定是否解除旧锁。
+    if (pose.header.frame_id == active.wait_pose.header.frame_id &&
+        pose.header.frame_id == active.exit_pose.header.frame_id &&
+        !pose.header.frame_id.empty() &&
+        std::isfinite(p.x) &&
+        std::isfinite(p.y) &&
+        std::isfinite(p.z) &&
+        std::isfinite(norm) &&
+        std::abs(norm - 1.0) <= 0.01 &&
+        std::isfinite(length) &&
+        length > 1e-6 &&
+        std::isfinite(entry_clearance) &&
+        entry_clearance > 0.0 &&
+        std::isfinite(active.corridor_half_width) &&
+        active.corridor_half_width > 0.0)
+    {
+      const double ux = (b.x - a.x) / length;
+      const double uy = (b.y - a.y) / length;
+
+      const double along = (p.x - a.x) * ux + (p.y - a.y) * uy;
+
+      const double lateral = std::abs((p.x - a.x) * uy - (p.y - a.y) * ux);
+
+      // 退到入口范围外、走到出口，或者明显侧向离开通道
+      if (along < -entry_clearance ||
+          along >= length ||
+          lateral > active.corridor_half_width + entry_clearance)
+      {
+        active_connector_.reset();
+      }
+
+    }
+
+  }
+
   // 每次规划使用独立代次，同一目标的重试也不例外
   if (route_replan_pending_) {
     next_route_plan_at_ = now + replan_cooldown_;
     route_replan_pending_ = false;
   }
+
   ++identity_.plan_generation;
   state_ = TaskState::PLANNING;
+
   return PlanningRequest{identity_, *goal_, active_connector_};
 }
+
 
 bool TaskManager::accept(PlanningResult result, Clock::time_point now)
 {
@@ -382,17 +447,22 @@ void TaskManager::resetProgress()
 
 
 bool TaskManager::observeProgress(
-  PlanIdentity identity, const geometry_msgs::msg::PoseStamped & pose, double entry_clearance)
+  PlanIdentity identity, 
+  const geometry_msgs::msg::PoseStamped & pose, 
+  double entry_clearance)
 {
   if (!isPlanConfirmed(identity)) {
     return false;
   }
+
   const auto & position = pose.pose.position;
+
   if (pose.header.frame_id != plan_.full_path.header.frame_id || !std::isfinite(position.x) ||
       !std::isfinite(position.y) || !std::isfinite(entry_clearance) || entry_clearance <= 0.0)
   {
     throw std::invalid_argument("Invalid route progress pose or entry clearance");
   }
+
   const size_t previous_index = segment_index_;
   const double travel = previous_position_ ? std::hypot(position.x - previous_position_->x,
                                                position.y - previous_position_->y)
@@ -402,66 +472,118 @@ bool TaskManager::observeProgress(
   // 仅在已走位置附近投影，避免交叉路线的相同坐标导致进度跳跃
   const double search_begin = std::max(0.0, route_progress_ - 0.1);
   const double search_end = std::min(path_arcs_.back(), route_progress_ + travel + 0.5);
+
   double distance = INFINITY;
   double projected = route_progress_;
+
   const auto & points = plan_.full_path.poses;
+
   for (size_t i = 1; i < points.size(); ++i) {
     const double begin = path_arcs_[i - 1];
     const double end = path_arcs_[i];
+
     if (end < search_begin || begin > search_end || end - begin <= 1e-9) {
       continue;
     }
+
     const auto & a = points[i - 1].pose.position;
     const auto & b = points[i].pose.position;
     const double dx = b.x - a.x;
     const double dy = b.y - a.y;
     const double length = end - begin;
+
     const double fraction =
-      std::clamp(((position.x - a.x) * dx + (position.y - a.y) * dy) / (length * length),
+        std::clamp(((position.x - a.x) * dx + (position.y - a.y) * dy) / (length * length),
         std::max(0.0, (search_begin - begin) / length),
         std::min(1.0, (search_end - begin) / length));
+
     const double candidate =
       std::hypot(position.x - a.x - fraction * dx, position.y - a.y - fraction * dy);
+
     if (candidate < distance) {
       distance = candidate;
       projected = begin + fraction * length;
     }
+
   }
 
   route_progress_ = std::max(route_progress_, projected);
+
+
   while (segment_index_ < plan_.segments.size()) {
     const auto & segment = plan_.segments[segment_index_];
     if (segment.type == topology_global_planner::SegmentType::CONNECTOR) {
       const auto & wait = segment.wait_pose.pose.position;
       const auto & exit = segment.exit_pose.pose.position;
+
       const double dx = exit.x - wait.x;
       const double dy = exit.y - wait.y;
       const double length = std::hypot(dx, dy);
+
       const double along = ((position.x - wait.x) * dx + (position.y - wait.y) * dy) / length;
-      const double lateral =
-        std::abs((position.x - wait.x) * dy - (position.y - wait.y) * dx) / length;
-      const auto & first = segment.path.poses.front().pose.position;
-      const double first_progress = ((first.x - wait.x) * dx + (first.y - wait.y) * dy) / length;
-      if (along < std::min(-0.05, first_progress - 0.05) || along < connector_progress_ - 0.05 ||
-          lateral > segment.corridor_half_width)
-      {
-        throw ConnectorTraversalInterrupted("Robot left directed connector corridor or reversed traversal");
+      const double lateral = std::abs((position.x - wait.x) * dy - (position.y - wait.y) * dx) / length;
+
+      // 入口附近允许掉头接管时的小幅前后调整
+      const double turn_buffer = std::min(entry_clearance, length * 0.25);
+
+      // 出口到达容差，最多 5 cm
+      const double exit_tolerance = std::min(0.05, turn_buffer);
+
+      // 已经退到入口允许范围之外
+      const bool outside_entry = along < -entry_clearance;
+
+      // 已经深入通道后，又相对最远位置后退超过 15 cm
+      const bool reversed_inside =
+        connector_progress_ > turn_buffer && along < connector_progress_ - 0.15;
+
+      // 侧向偏出了通道
+      const bool outside_side = lateral > segment.corridor_half_width;
+
+      if (outside_entry || reversed_inside || outside_side) {
+        std::string reason;
+
+        if (outside_entry) {
+          reason = "超出入口范围";
+        } else if (reversed_inside) {
+          reason = "通道中段倒退";
+        } else {
+          reason = "超出侧向范围";
+        }
+
+        throw ConnectorTraversalInterrupted(
+          "通道执行中断：通道=" + segment.connector_id +
+          "，方向=" + segment.from_region + "->" + segment.to_region +
+          "，原因=" + reason +
+          "，沿向=" + std::to_string(along) +
+          "，历史最大沿向=" + std::to_string(connector_progress_) +
+          "，通道长度=" + std::to_string(length) +
+          "，横向偏差=" + std::to_string(lateral) +
+          "，允许半宽=" + std::to_string(segment.corridor_half_width));
       }
+
       connector_progress_ = std::max(connector_progress_, along);
       active_connector_ = segment;
-      if (along < length - 1e-6) {
+
+      // 还没到出口附近，继续执行当前通道。
+      if (along < length - exit_tolerance) {
         break;
       }
+
+      // 当前通道完成，后面的代码会继续推进到下一段。
       route_progress_ = std::max(route_progress_, segment_ends_[segment_index_]);
       active_connector_.reset();
+
     } else if (route_progress_ < segment_ends_[segment_index_] - 1e-6) {
       break;
     }
+
     if (segment_index_ + 1 == plan_.segments.size()) {
       break;
     }
+
     ++segment_index_;
     connector_progress_ = -INFINITY;
+
   }
 
   // 接近入口时保留通道承诺，更换目标或重规划后仍沿既定方向走到出口

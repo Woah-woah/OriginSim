@@ -97,9 +97,9 @@ struct PlanningResult
   topology_global_planner::TopologyPlan plan;
   std::string error;
   nav_msgs::msg::Path original_path;
-  // 规划器报告的阻塞位置，避免把后续拓扑分段起点误当成机器人当前位置。
+  // 规划器报告的阻塞位置，避免把后续拓扑分段起点误当成机器人当前位置
   std::optional<geometry_msgs::msg::PoseStamped> blocked_start;
-  // 主线程确认当前位置实际碰撞或被全局起点净空约束阻塞后填写。
+  // 主线程确认当前位置实际碰撞或被全局起点净空约束阻塞后填写
   std::optional<geometry_msgs::msg::PoseStamped> recovery_start;
 };
 
@@ -113,12 +113,17 @@ public:
   bool setGoal(const geometry_msgs::msg::PoseStamped & goal);
   bool replan();
   void cancel();
-  std::optional<PlanningRequest> nextRequest(bool map_ready, Clock::time_point now);
+
+  std::optional<PlanningRequest> nextRequest(
+    bool map_ready,
+    Clock::time_point now,
+    const geometry_msgs::msg::PoseStamped & pose,
+    double entry_clearance);
+
   bool accept(PlanningResult result, Clock::time_point now);
   bool executionFailed(PlanIdentity identity, const std::string & error, Clock::time_point now);
   bool beginRecovery(PlanIdentity identity, Clock::time_point now, int max_attempts);
-  bool finishRecovery(PlanIdentity identity, bool success, const std::string & error,
-    Clock::time_point now);
+  bool finishRecovery(PlanIdentity identity, bool success, const std::string & error, Clock::time_point now);
   bool terminalFailure(PlanIdentity identity, const std::string & error);
   bool recoveryConfirmed(PlanIdentity identity) const;
   bool confirmRecoveryProgress(Clock::time_point now, double stable_time, double minimum_progress);
@@ -201,6 +206,7 @@ private:
   double route_progress_{0.0};
   double connector_progress_{-std::numeric_limits<double>::infinity()};
   std::optional<geometry_msgs::msg::Point> previous_position_;
+
   // 更换目标、取消任务和规划重试时保留已承诺的通道
   std::optional<topology_global_planner::Segment> active_connector_;
   std::string error_;

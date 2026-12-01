@@ -583,8 +583,10 @@ public:
         RCLCPP_WARN(get_logger(), "规划受阻，尝试 Recovery：%s", tasks_.error().c_str());
         requestRecovery(tasks_.identity());
       }
+
       const auto state_before_request = tasks_.state();
-      if (auto request = tasks_.nextRequest(planning_ready, now)) {
+
+      if (auto request = tasks_.nextRequest(planning_ready, now, pose, connector_entry_clearance_)) {
         worker_->submit(std::move(*request));
         publishTask();
       } else if (tasks_.state() != state_before_request) {
@@ -760,14 +762,41 @@ private:
     }
   }
 
+
   void dispatchPath()
   {
     if (!executor_ || tasks_.state() != TaskState::PATH_READY) {
       return;
     }
+
     monitor_->reset();
-    executor_->acceptPath(tasks_.plan().full_path, tasks_.identity());
+
+    std::vector<std::pair<double, double>> connector_ranges;
+
+    double distance = 0.0;
+
+    // 计算每个 connector 在完整路径中的累计弧长范围
+    for (const auto & segment : tasks_.plan().segments) {
+      const double start_distance = distance;
+
+      for (size_t i = 1; i < segment.path.poses.size(); ++i) {
+        const auto & a = segment.path.poses[i - 1].pose.position;
+        const auto & b = segment.path.poses[i].pose.position;
+
+        distance += std::hypot(b.x - a.x, b.y - a.y);
+      }
+
+      if (segment.type == topology_global_planner::SegmentType::CONNECTOR) {
+        connector_ranges.emplace_back(start_distance - 1.0, distance + 0.1);
+      }
+    }
+
+    executor_->acceptPath(
+      tasks_.plan().full_path,
+      tasks_.identity(),
+      connector_ranges);
   }
+
 
   bool requestRecovery(PlanIdentity identity)
   {
@@ -877,7 +906,7 @@ private:
     }
 
     float angle = 0.0;
-    int state = connector_->observePose(*pose, now, angle);
+    int state = connector_->observePose(*costmap_->getTfBuffer(), now, angle);
 
     if (state == -1) {
       return;

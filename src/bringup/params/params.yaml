@@ -88,7 +88,7 @@ nav_executor:
       minimum_command_speed: 0.1  # m/s, 上位机发的速度大于这个值，但在 stall_duration 内路径进度没有超过 minimum_progress
       minimum_progress: 0.1       # m
       maximum_sample_gap: 0.25    # s，检查间隔超过此值则重置连续证据，避免把断流算作持续异常
-      replan_cooldown: 1.0        # s，两次路线重规划之间的最短间隔
+      replan_cooldown: 0.5        # s，两次路线重规划之间的最短间隔
       path_blocked:
         enabled: true
         lookahead_distance: 5.0  # m，从当前路径投影位置向前检查阻塞的弧长
@@ -107,13 +107,13 @@ nav_executor:
     connector_executor:
       enabled: true
       region_half_width: 1.2  # 矩形半宽
-      entry_extension: 1.0    # 入口前面
+      entry_extension: 1.2    # 入口前面
       exit_extension: 0.3     # 出口后面
       exit_hysteresis: 0.05   # 出口死区
       exit_debounce: 0.2      # s，持续离开通道区域达到此时间后，才释放占用状态
       pose_timeout: 0.5       # s，位姿缺失或过期时保留原通道状态，不提前释放
     recovery:
-      enabled: true
+      enabled: false
       speed: 0.30          # m/s，匀速段固定速度；起停限加速度，单方向平移、不主动转头
       max_distance: 2.5    # m，单次脱困最大实际行驶距离
       timeout: 30.0        # s，包含停车确认、选方向、执行和停稳
@@ -145,6 +145,7 @@ nav_executor:
       alpha_max: 4.0
       max_working_set_recalculations: 200    # qpOASES 单次求解的工作集重计算次数上限
       eps_regularization: 1.0e-09            # QP 数值正则化系数，用于改善矩阵数值稳定性
+      connector_speed: 0.8
       reference_speed: 1.4                   # m/s，参考轨迹速度上限；不是直接发布的速度指令
       reference_acceleration: 5.0            # m/s²，参考轨迹时间参数化的加速度上限
       reference_yaw_rate: 1.0                # rad/s，参考轨迹转向速度上限；小陀螺模式角速度由 fixed_wz 指定

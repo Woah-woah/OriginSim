@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "tf2_ros/buffer.hpp"
+
 #include "topology_global_planner/topology_plan.hpp"
 
 namespace nav_executor
@@ -31,11 +33,12 @@ public:
   ConnectorExecutor(
       ConnectorConfig config,
       std::string frame,
-      std::vector<geometry_msgs::msg::Point> footprint);
+      std::vector<geometry_msgs::msg::Point> footprint
+  );
 
   void setPlan(const topology_global_planner::TopologyPlan & plan);
   int observePose(
-    const geometry_msgs::msg::PoseStamped & pose, 
+    tf2_ros::Buffer & tf_buffer,
     Clock::time_point now,
     float & angle);
   void localizationLost();
@@ -71,5 +74,6 @@ private:
   std::vector<geometry_msgs::msg::Point> footprint_;
   std::vector<Region> regions_;
   std::optional<Clock::time_point> last_pose_at_;
+  std::unique_ptr<tf2_ros::Buffer> tf2_buffer;
 };
 } // namespace nav_executor

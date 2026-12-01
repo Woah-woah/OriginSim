@@ -207,10 +207,26 @@ void ConnectorExecutor::localizationLost()
 
 // 计算baselink要转多少度才能对齐狗洞
 int ConnectorExecutor::observePose(
-  const geometry_msgs::msg::PoseStamped & pose, 
+  tf2_ros::Buffer & tf_buffer,
   Clock::time_point now,
   float & angle)
 {
+  geometry_msgs::msg::PoseStamped pose;
+  try {
+    const auto transform = tf_buffer.lookupTransform(frame_, "base_link", tf2::TimePointZero);
+
+    pose.header = transform.header;
+    pose.pose.position.x = transform.transform.translation.x;
+    pose.pose.position.y = transform.transform.translation.y;
+    pose.pose.position.z = transform.transform.translation.z;
+    pose.pose.orientation = transform.transform.rotation;
+
+  } catch (const tf2::TransformException & error) {
+    RCLCPP_DEBUG(rclcpp::get_logger("nav_executor"), "查询 %s 到 base_link 的 TF 失败：%s", frame_.c_str(), error.what());
+    localizationLost();
+    return -1;
+  }
+
   const auto & p = pose.pose.position;
   const auto & q = pose.pose.orientation;
   const double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
@@ -242,6 +258,7 @@ int ConnectorExecutor::observePose(
   std::vector<Point> world;
 
   world.reserve(footprint_.size());
+
   for (const auto & vertex : footprint_) {
     world.push_back(
       point(p.x + r00 * vertex.x + r01 * vertex.y, p.y + r10 * vertex.x + r11 * vertex.y));

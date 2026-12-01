@@ -309,12 +309,16 @@ public:
     }
   }
 
-  bool acceptPath(const nav_msgs::msg::Path & path, PlanIdentity identity)
+  bool acceptPath(
+    const nav_msgs::msg::Path & path,
+    PlanIdentity identity,
+    const std::vector<std::pair<double, double>> & connector_ranges)
   {
     if (emergency_stop_) {
       publishZero();
       return false;
     }
+
     if (!confirmation_(identity)) {
       RCLCPP_WARN(logger_,
         "忽略尚未确认的路径：目标编号=%lu，路径版本=%lu",
@@ -322,27 +326,37 @@ public:
         static_cast<unsigned long>(identity.plan_generation));
       return false;
     }
+
     stop("切换到新执行路径");
+
     identity_ = identity;
+
     try {
       if (path.poses.empty() || path.header.frame_id.empty()) {
         throw std::invalid_argument("无法执行空路径或缺少坐标系的路径");
       }
+
       for (const auto & pose : path.poses) {
         if (!finitePose(pose.pose) ||
             (!pose.header.frame_id.empty() && pose.header.frame_id != path.header.frame_id))
         {
           throw std::invalid_argument("执行路径包含无效位姿或坐标系不一致");
         }
+
       }
-      controller_.setPlan(path);
+
+      controller_.setPlan(path, 0.0, 0.0, connector_ranges);
+
       path_ = path;
+
       RCLCPP_INFO(logger_,
         "开始执行完整路径：目标编号=%lu，路径版本=%lu，路径点数=%zu",
         static_cast<unsigned long>(identity_.goal_id),
         static_cast<unsigned long>(identity_.plan_generation),
         path.poses.size());
+
       state_ = ExecutionState::RUNNING;
+      
       return true;
     } catch (const std::exception & exception) {
       path_.reset();
@@ -1136,10 +1150,15 @@ PathExecutor::PathExecutor(const rclcpp::Node::SharedPtr & node,
 
 PathExecutor::~PathExecutor() = default;
 
-bool PathExecutor::acceptPath(const nav_msgs::msg::Path & path, PlanIdentity identity)
+
+bool PathExecutor::acceptPath(
+  const nav_msgs::msg::Path & path,
+  PlanIdentity identity,
+  const std::vector<std::pair<double, double>> & connector_ranges)
 {
-  return impl_->acceptPath(path, identity);
+  return impl_->acceptPath(path, identity, connector_ranges);
 }
+
 
 bool PathExecutor::startRecovery(const nav_msgs::msg::Path & route, PlanIdentity identity, bool new_episode)
 {

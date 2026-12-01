@@ -47,7 +47,8 @@ public:
   void setPlan(
     const nav_msgs::msg::Path & path,
     const double recovery_speed = 0,
-    const double recovery_acceleration = 0
+    const double recovery_acceleration = 0,
+    const std::vector<std::pair<double, double>> & connector_ranges = {}
   );
   // 必须在停稳、设置 Recovery 路径后传入冻结的初始接触状态
   void setRecoveryContacts(const RecoveryContacts & contacts);
@@ -81,5 +82,6 @@ private:
   bool recovery_mode_{false};
   RecoveryContacts recovery_contacts_;
   double recovery_acceleration_{0.0};
+  double connector_speed_{0.8};
 };
 }  // namespace minco_controller

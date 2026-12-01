@@ -17,18 +17,24 @@ constexpr double kCurvatureWindow = 0.35;        // 估计曲率时，前后各�
 constexpr double kCurvatureEpsilon = 1e-4;       // 小于该曲率就不启用曲率限速
 }
 
+
 void PathTrajectory::setPath(
   const std::vector<ReferencePoint> & points,
-  double speed, 
-  double acceleration, 
-  double yaw_rate, 
-  bool track_yaw)
+  double speed,
+  double acceleration,
+  double yaw_rate,
+  bool track_yaw,
+  const std::vector<std::pair<double, double>> & connector_ranges,
+  double connector_speed)
 {
   clear();
+
   if (points.empty() || !std::isfinite(speed) || speed <= 0.0 ||
     !std::isfinite(acceleration) || acceleration <= 0.0 ||
     !std::isfinite(yaw_rate) || yaw_rate <= 0.0)
-  {throw std::invalid_argument("局部参考路径或参考运动上限无效");}
+  {
+    throw std::invalid_argument("局部参考路径或参考运动上限无效");
+  }
 
   for (const auto & point : points) {
     if (!point.pos.allFinite() || !std::isfinite(point.heading_yaw)) {
@@ -37,17 +43,24 @@ void PathTrajectory::setPath(
   }
 
   knots_.push_back({points.front().pos, track_yaw ? points.front().heading_yaw : 0.0});
+
   for (size_t i = 1; i < points.size(); ++i) {
     const auto previous = knots_.back();
     const auto delta = points[i].pos - previous.position;
+
     const double distance = delta.norm();
     const double yaw_delta = track_yaw ? wrap(points[i].heading_yaw - previous.yaw) : 0.0;
-    if (distance < 1e-9 && std::abs(yaw_delta) < 1e-9) {continue;}
-    const double subdivisions = std::max({2.0, std::ceil(distance / 0.05),
-      std::ceil(std::abs(yaw_delta) / 0.1)});
+
+    if (distance < 1e-9 && std::abs(yaw_delta) < 1e-9) {
+      continue;
+    }
+
+    const double subdivisions = std::max({2.0, std::ceil(distance / 0.05), std::ceil(std::abs(yaw_delta) / 0.1)});
+
     if (subdivisions + knots_.size() > 100000) {
       throw std::invalid_argument("局部参考路径点数超过十万个，拒绝执行");
     }
+
     const int count = static_cast<int>(subdivisions);
     for (int j = 1; j <= count; ++j) {
       const double fraction = static_cast<double>(j) / count;
@@ -130,6 +143,45 @@ void PathTrajectory::setPath(
     }
   }
 
+
+  // Connector 路段限速
+  for (auto & knot : knots_) {
+    for (const auto & range : connector_ranges) {
+      if (knot.distance >= range.first &&
+          knot.distance <= range.second)
+      {
+        knot.speed = std::min(knot.speed, connector_speed);
+        break;
+      }
+    }
+  }
+
+
+  // 找到接近 180 度折返的位置，并要求在那里停下来
+  Eigen::Vector2d previous_delta(0.0, 0.0);
+  bool have_previous_delta = false;
+
+  for (size_t i = 1; i < knots_.size(); ++i) {
+    const auto delta = knots_[i].position - knots_[i - 1].position;
+
+    // 同一个位置、只有朝向变化的点，先跳过。
+    if (delta.norm() < 1e-9) {
+      continue;
+    }
+
+    // 前后两段的移动方向几乎相反，说明这里需要折返
+    if (have_previous_delta &&
+        previous_delta.dot(delta) < -0.95 * previous_delta.norm() * delta.norm())
+    {
+      knots_[i - 1].stop = true;
+      knots_[i - 1].speed = 0.0;
+    }
+
+    previous_delta = delta;
+    have_previous_delta = true;
+  }
+
+
   // 前向加速度约束
   for (size_t i = 1; i < knots_.size(); ++i) {
     auto & a = knots_[i - 1];
@@ -209,34 +261,115 @@ ReferencePoint PathTrajectory::sample(double time) const
 }
 
 
-double PathTrajectory::nearestTime(const State & state, double minimum_time) const
+double PathTrajectory::nextStopTime(double minimum_time) const
 {
-  if (empty()) {throw std::logic_error("局部控制器没有参考路径");}
+  for (const auto & knot : knots_) {
+    // 等于当前进度时也要保留：
+    // 投影到了停车点，不代表机器人已经实际到达并停稳。
+    if (knot.stop && knot.time >= minimum_time) {
+      return knot.time;
+    }
+  }
+
+  // 前方没有停车点，就允许一直跟踪到整条轨迹末尾。
+  return duration();
+}
+
+
+double PathTrajectory::nearestTime(
+  const State & state,
+  double minimum_time,
+  double maximum_time) const
+{
+  if (empty()) {
+    throw std::logic_error("局部控制器没有参考路径");
+  }
+
+  minimum_time = std::clamp(minimum_time, 0.0, duration());
+
+  if (maximum_time < 0.0) {
+    maximum_time = duration();
+  } else {
+    maximum_time = std::clamp(maximum_time, minimum_time, duration());
+  }
+
   double best_distance = std::numeric_limits<double>::infinity();
-  double best_time = std::clamp(minimum_time, 0.0, duration());
+  double best_time = minimum_time;
+
   const Eigen::Vector2d position(state.x, state.y);
+
   for (size_t i = 1; i < knots_.size(); ++i) {
     const auto & a = knots_[i - 1];
     const auto & b = knots_[i];
-    if (b.time < minimum_time) {continue;}
+
+    // 已经走完的线段不再参与搜索。
+    if (b.time <= minimum_time) {
+      continue;
+    }
+
+    // 超过允许搜索的终点，就结束搜索。
+    if (a.time > maximum_time) {
+      break;
+    }
+
     const auto delta = b.position - a.position;
     const double ds = b.distance - a.distance;
-    double fraction = ds > 1e-9 ? std::clamp((position - a.position).dot(delta) /
-        delta.squaredNorm(), 0.0, 1.0) :
-      std::clamp(wrap(state.yaw - a.yaw) / (b.yaw - a.yaw), 0.0, 1.0);
-    const double squared_distance = (position - a.position - fraction * delta).squaredNorm() +
-      (ds > 1e-9 ? 0.0 : 0.01 * std::pow(wrap(state.yaw -
-        (a.yaw + fraction * (b.yaw - a.yaw))), 2));
-    if (squared_distance < best_distance) {
-      const double dt = b.time - a.time;
-      const double v = std::sqrt(std::max(0.0, a.speed * a.speed +
-          2.0 * (b.speed - a.speed) / dt * fraction * ds));
-      const double elapsed = ds > 1e-9 ?
-        (fraction * ds > 1e-12 ? 2.0 * fraction * ds / (a.speed + v) : 0.0) : fraction * dt;
-      best_time = std::max(minimum_time, a.time + elapsed);
+    const double dt = b.time - a.time;
+
+    // 把时间边界换算成当前线段上的比例
+    const auto fractionAtTime = [&](double time) {
+      const double elapsed = std::clamp(time - a.time, 0.0, dt);
+
+      if (ds > 1e-9) {
+        const double travelled = a.speed * elapsed + 0.5 * (b.speed - a.speed) / dt * elapsed * elapsed;
+        return std::clamp(travelled / ds, 0.0, 1.0);
+      }
+
+      return elapsed / dt;
+    };
+
+    const double first_fraction = fractionAtTime(minimum_time);
+    const double last_fraction = fractionAtTime(maximum_time);
+
+    double fraction;
+
+    if (ds > 1e-9) {
+      fraction = (position - a.position).dot(delta) / delta.squaredNorm();
+    } else {
+      fraction = wrap(state.yaw - a.yaw) / (b.yaw - a.yaw);
+    }
+
+    // 投影点必须落在允许的进度范围内
+    fraction = std::clamp(fraction, first_fraction, last_fraction);
+
+    const double squared_distance =
+      (position - a.position - fraction * delta).squaredNorm() +
+      (ds > 1e-9 ? 0.0 :
+        0.01 * std::pow(wrap(state.yaw - (a.yaw + fraction * (b.yaw - a.yaw))), 2));
+
+    // 距离几乎相同时，保留先找到的、更靠前的路径段
+    if (squared_distance + 1e-10 < best_distance) {
+      const double v = std::sqrt(
+        std::max(0.0, a.speed * a.speed + 2.0 * (b.speed - a.speed) / dt * fraction * ds));
+
+      double elapsed;
+
+      if (ds > 1e-9) {
+        if (fraction * ds > 1e-12) {
+          elapsed = 2.0 * fraction * ds / (a.speed + v);
+        } else {
+          elapsed = 0.0;
+        }
+      } else {
+        elapsed = fraction * dt;
+      }
+
+      best_time = std::clamp(a.time + elapsed, minimum_time, maximum_time);
       best_distance = squared_distance;
     }
   }
-  return std::min(best_time, duration());
+
+  return best_time;
 }
+
 }  // namespace minco_controller

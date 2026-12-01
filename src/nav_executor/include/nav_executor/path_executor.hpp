@@ -3,6 +3,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "nav_executor/task_manager.hpp"
 #include "map_server/map_client.hpp"
@@ -21,8 +23,11 @@ enum class ExecutionState
 };
 
 // 里程计速度以子坐标系原点为参考
-geometry_msgs::msg::Twist transformRobotVelocity(const geometry_msgs::msg::Twist & speed,
-  const geometry_msgs::msg::TransformStamped & base_from_child);
+geometry_msgs::msg::Twist transformRobotVelocity(
+  const geometry_msgs::msg::Twist & speed,
+  const geometry_msgs::msg::TransformStamped & base_from_child
+);
+
 bool finiteTwist(const geometry_msgs::msg::Twist & speed);
 
 // 接口与控制周期使用互斥回调组，里程计接收和代价地图激活独立运行，里程计快照由互斥锁保护
@@ -57,7 +62,12 @@ public:
   ~PathExecutor();
   PathExecutor(const PathExecutor &) = delete;
   PathExecutor & operator=(const PathExecutor &) = delete;
-  bool acceptPath(const nav_msgs::msg::Path & path, PlanIdentity identity);
+
+  bool acceptPath(
+    const nav_msgs::msg::Path & path,
+    PlanIdentity identity,
+    const std::vector<std::pair<double, double>> & connector_ranges = {});
+
   bool startRecovery(const nav_msgs::msg::Path & route, PlanIdentity identity, bool new_episode = false);
   void stop(const std::string & reason);
   // 线程安全地锁定急停并发布零速度，无需等待控制器
@@ -69,4 +79,5 @@ private:
   class Impl;
   std::unique_ptr<Impl> impl_;
 };
+
 } // namespace nav_executor

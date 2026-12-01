@@ -1,19 +1,33 @@
 #pragma once
 
 #include <vector>
+#include <utility>
+
 #include "minco_controller/mpc_types.hpp"
 
 namespace minco_controller
 {
-// Piecewise linear geometry with an acceleration-limited scalar speed profile.
-// This supplies reference position/velocity/yaw only; it is not a MINCO planner.
+
 class PathTrajectory
 {
 public:
-  void setPath(const std::vector<ReferencePoint> & points,
-    double speed, double acceleration, double yaw_rate, bool track_yaw);
+  void setPath(
+    const std::vector<ReferencePoint> & points,
+    double speed,
+    double acceleration,
+    double yaw_rate,
+    bool track_yaw,
+    const std::vector<std::pair<double, double>> & connector_ranges = {},
+    double connector_speed = 0.8);
+    
   ReferencePoint sample(double time) const;
-  double nearestTime(const State & state, double minimum_time = 0.0) const;
+
+  double nearestTime(
+    const State & state,
+    double minimum_time = 0.0,
+    double maximum_time = -1.0) const;
+
+  double nextStopTime(double minimum_time) const;
   bool empty() const {return knots_.empty();}
   double duration() const {return knots_.empty() ? 0.0 : knots_.back().time;}
   void clear() {knots_.clear();}
@@ -23,7 +37,9 @@ private:
   {
     Eigen::Vector2d position;
     double yaw{0.0}, distance{0.0}, time{0.0}, speed{0.0};
+    bool stop{false};     // 是否需要在折返点停下来
   };
+
   std::vector<Knot> knots_;
 };
 }  // namespace minco_controller
